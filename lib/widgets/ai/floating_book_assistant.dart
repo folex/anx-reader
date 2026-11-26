@@ -20,6 +20,7 @@ class FloatingBookAssistant extends StatefulWidget {
     this.hints,
     this.illustrations,
     this.draft,
+    this.compact = false,
     this.revision = 0,
     this.reusePreviousChat = true,
     this.onReusePreviousChat,
@@ -31,6 +32,7 @@ class FloatingBookAssistant extends StatefulWidget {
   final VoidCallback close, history;
   final VoidCallback? hints, illustrations;
   final String? draft;
+  final bool compact;
   final int revision;
   final bool reusePreviousChat;
   final ValueChanged<bool>? onReusePreviousChat;
@@ -44,6 +46,7 @@ class _FloatingBookAssistantState extends State<FloatingBookAssistant>
   final _inputFocus = FocusNode();
   PointerDownEvent? _outsideDown;
   final _dismissTarget = GlobalKey();
+  final _panelKey = GlobalKey();
   Timer? _holdToSpeak;
   Offset? _heldDragOffset;
   bool _showDismissTarget = false;
@@ -51,6 +54,9 @@ class _FloatingBookAssistantState extends State<FloatingBookAssistant>
   late final ReaderVoiceController _dictation;
   bool _expanded = true;
   bool _minimized = false;
+  double? _panelHeight;
+  double _resizeOrigin = 0;
+  double _resizeHeight = 0;
   Offset _bubblePosition = const Offset(1, 0);
   String _language = 'ru-RU';
   @override
@@ -80,7 +86,8 @@ class _FloatingBookAssistantState extends State<FloatingBookAssistant>
     if (oldWidget.revision != widget.revision) {
       _expanded = true;
       _minimized = false;
-      if (widget.draft != null) _text.text = widget.draft!;
+      _panelHeight = null;
+      _text.text = widget.draft ?? '';
     }
     _dictation.contextChanged();
   }
@@ -161,6 +168,17 @@ class _FloatingBookAssistantState extends State<FloatingBookAssistant>
     setState(() {
       _moveBubble(details.offsetFromOrigin - previous, travel);
       _heldDragOffset = details.offsetFromOrigin;
+      _overDismissTarget = _isOverDismissTarget(details.globalPosition);
+    });
+  }
+
+  void _startBubbleDrag() {
+    setState(() => _showDismissTarget = true);
+  }
+
+  void _updateBubbleDrag(DragUpdateDetails details, Offset travel) {
+    setState(() {
+      _moveBubble(details.delta, travel);
       _overDismissTarget = _isOverDismissTarget(details.globalPosition);
     });
   }
@@ -247,292 +265,354 @@ class _FloatingBookAssistantState extends State<FloatingBookAssistant>
           final reply = widget.turn.reply.isNotEmpty
               ? widget.turn.reply
               : widget.session.reply;
-          final panel = Material(
-            elevation: 6,
-            color: colors.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(20),
-            clipBehavior: Clip.antiAlias,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * .52,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      final title = Row(
-                        children: [
-                          const SizedBox(width: 12),
-                          SizedBox.square(
-                            dimension: 30,
-                            child: AssistantOrb(state: _orbState),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Book assistant',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleSmall,
+          Widget panel(double availableHeight) {
+            final maxHeight = availableHeight.clamp(0.0, double.infinity);
+            final defaultHeight = MediaQuery.sizeOf(context).height *
+                (widget.compact ? .42 : .52);
+            final minHeight = maxHeight.clamp(0.0, 160.0);
+            final height =
+                (_panelHeight ?? defaultHeight).clamp(minHeight, maxHeight);
+            return Material(
+              key: _panelKey,
+              elevation: 6,
+              color: colors.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(20),
+              clipBehavior: Clip.antiAlias,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: _expanded && _panelHeight != null ? height : 0,
+                  maxHeight: height,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final title = Row(
+                          children: [
+                            const SizedBox(width: 12),
+                            SizedBox.square(
+                              dimension: 30,
+                              child: AssistantOrb(state: _orbState),
                             ),
-                          ),
-                        ],
-                      );
-                      final actions = Wrap(
-                        alignment: WrapAlignment.end,
-                        children: [
-                          if (active &&
-                              (widget.session.state ==
-                                      AssistantState.speaking ||
-                                  widget.session.state ==
-                                      AssistantState.thinking))
-                            IconButton(
-                              tooltip: 'Interrupt and speak',
-                              onPressed: widget.session.interrupt,
-                              icon: const Icon(Icons.front_hand_outlined),
-                            )
-                          else if (active)
-                            IconButton(
-                              tooltip: widget.session.state ==
-                                          AssistantState.paused ||
-                                      widget.session.state ==
-                                          AssistantState.error
-                                  ? 'Resume listening'
-                                  : 'Pause',
-                              onPressed: () => widget.session.state ==
-                                          AssistantState.paused ||
-                                      widget.session.state ==
-                                          AssistantState.error
-                                  ? _voice()
-                                  : widget.session.pause(),
-                              icon: Icon(
-                                widget.session.state == AssistantState.paused ||
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Book assistant',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleSmall,
+                              ),
+                            ),
+                          ],
+                        );
+                        final actions = Wrap(
+                          alignment: WrapAlignment.end,
+                          children: [
+                            if (active &&
+                                (widget.session.state ==
+                                        AssistantState.speaking ||
+                                    widget.session.state ==
+                                        AssistantState.thinking))
+                              IconButton(
+                                tooltip: 'Interrupt and speak',
+                                onPressed: widget.session.interrupt,
+                                icon: const Icon(Icons.front_hand_outlined),
+                              )
+                            else if (active)
+                              IconButton(
+                                tooltip: widget.session.state ==
+                                            AssistantState.paused ||
                                         widget.session.state ==
                                             AssistantState.error
-                                    ? Icons.mic
-                                    : Icons.pause,
+                                    ? 'Resume listening'
+                                    : 'Pause',
+                                onPressed: () => widget.session.state ==
+                                            AssistantState.paused ||
+                                        widget.session.state ==
+                                            AssistantState.error
+                                    ? _voice()
+                                    : widget.session.pause(),
+                                icon: Icon(
+                                  widget.session.state ==
+                                              AssistantState.paused ||
+                                          widget.session.state ==
+                                              AssistantState.error
+                                      ? Icons.mic
+                                      : Icons.pause,
+                                ),
                               ),
-                            ),
-                          IconButton(
-                            tooltip: _expanded
-                                ? 'Collapse conversation'
-                                : 'Show conversation',
-                            onPressed: () =>
-                                setState(() => _expanded = !_expanded),
-                            icon: Icon(
-                              _expanded ? Icons.expand_less : Icons.expand_more,
-                            ),
-                          ),
-                          if (widget.hints != null)
                             IconButton(
-                              tooltip: 'Reading hints',
-                              onPressed: widget.hints,
-                              icon: const Icon(Icons.subtitles_outlined),
-                            ),
-                          IconButton(
-                            tooltip: 'Minimize assistant',
-                            onPressed: _minimize,
-                            icon: const Icon(Icons.remove),
-                          ),
-                          PopupMenuButton<String>(
-                            tooltip: 'Assistant menu',
-                            onSelected: (value) {
-                              if (value == 'reuse') {
-                                widget.onReusePreviousChat
-                                    ?.call(!widget.reusePreviousChat);
-                              }
-                              if (value == 'illustrations') {
-                                widget.illustrations?.call();
-                              }
-                            },
-                            itemBuilder: (_) => [
-                              CheckedPopupMenuItem(
-                                value: 'reuse',
-                                checked: widget.reusePreviousChat,
-                                enabled:
-                                    !busy && widget.onReusePreviousChat != null,
-                                child: const Text('Reuse previous chat'),
+                              tooltip: _expanded
+                                  ? 'Collapse conversation'
+                                  : 'Show conversation',
+                              onPressed: () =>
+                                  setState(() => _expanded = !_expanded),
+                              icon: Icon(
+                                _expanded
+                                    ? Icons.expand_less
+                                    : Icons.expand_more,
                               ),
-                              if (widget.illustrations != null)
-                                const PopupMenuItem(
-                                  value: 'illustrations',
-                                  child: ListTile(
-                                    leading: Icon(Icons.image_outlined),
-                                    title: Text('Illustrations'),
-                                    contentPadding: EdgeInsets.zero,
+                            ),
+                            if (widget.compact)
+                              IconButton(
+                                tooltip: 'Chat history',
+                                onPressed: widget.history,
+                                icon: const Icon(Icons.history),
+                              ),
+                            if (widget.hints != null)
+                              IconButton(
+                                tooltip: 'Reading hints',
+                                onPressed: widget.hints,
+                                icon: const Icon(Icons.subtitles_outlined),
+                              ),
+                            IconButton(
+                              tooltip: 'Minimize assistant',
+                              onPressed: _minimize,
+                              icon: const Icon(Icons.remove),
+                            ),
+                            PopupMenuButton<String>(
+                              tooltip: 'Assistant menu',
+                              onSelected: (value) {
+                                if (value == 'reuse') {
+                                  widget.onReusePreviousChat
+                                      ?.call(!widget.reusePreviousChat);
+                                }
+                                if (value == 'illustrations') {
+                                  widget.illustrations?.call();
+                                }
+                              },
+                              itemBuilder: (_) => [
+                                CheckedPopupMenuItem(
+                                  value: 'reuse',
+                                  checked: widget.reusePreviousChat,
+                                  enabled: !busy &&
+                                      widget.onReusePreviousChat != null,
+                                  child: const Text('Reuse previous chat'),
+                                ),
+                                if (widget.illustrations != null)
+                                  const PopupMenuItem(
+                                    value: 'illustrations',
+                                    child: ListTile(
+                                      leading: Icon(Icons.image_outlined),
+                                      title: Text('Illustrations'),
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
                                   ),
+                              ],
+                            ),
+                            IconButton(
+                              tooltip: 'Close assistant',
+                              onPressed: widget.close,
+                              icon: const Icon(Icons.close),
+                            ),
+                          ],
+                        );
+                        if (constraints.maxWidth < (active ? 448 : 400)) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const SizedBox(height: 8),
+                              title,
+                              actions,
+                            ],
+                          );
+                        }
+                        return Row(children: [Expanded(child: title), actions]);
+                      },
+                    ),
+                    if (!_expanded && error != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                        child: Text(
+                          error,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: colors.error),
+                        ),
+                      ),
+                    if (_expanded)
+                      Flexible(
+                        fit: _panelHeight == null
+                            ? FlexFit.loose
+                            : FlexFit.tight,
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (!widget.compact && question.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Text(
+                                    question,
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.labelLarge,
+                                  ),
+                                ),
+                              if (reply.isNotEmpty)
+                                SelectableText(
+                                  reply,
+                                  style: theme.textTheme.bodyMedium,
+                                ),
+                              if (error != null)
+                                Text(error,
+                                    style: TextStyle(color: colors.error)),
+                              if (busy)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 8),
+                                  child: LinearProgressIndicator(),
+                                ),
+                              const SizedBox(height: 8),
+                              TextField(
+                                controller: _text,
+                                focusNode: _inputFocus,
+                                minLines: 1,
+                                maxLines: 6,
+                                keyboardType: TextInputType.multiline,
+                                textInputAction: TextInputAction.newline,
+                                decoration: InputDecoration(
+                                  hintText: 'Ask about the text…',
+                                  border: const OutlineInputBorder(),
+                                  suffixIcon: IconButton(
+                                    tooltip: 'Send',
+                                    onPressed: busy ? null : _send,
+                                    icon: const Icon(Icons.arrow_upward),
+                                  ),
+                                ),
+                              ),
+                              if (!widget.compact)
+                                Row(
+                                  children: [
+                                    if (Platform.isAndroid)
+                                      IconButton(
+                                        tooltip: _dictation.canStop
+                                            ? 'Stop dictation'
+                                            : 'Dictate a question',
+                                        onPressed: busy || widget.session.busy
+                                            ? null
+                                            : () => _dictation.canStop
+                                                ? _dictation.stopDictation()
+                                                : _dictation.startDictation(),
+                                        icon: Icon(
+                                          _dictation.canStop
+                                              ? Icons.stop_circle
+                                              : Icons.mic_none,
+                                        ),
+                                      ),
+                                    Expanded(
+                                      child: TextButton.icon(
+                                        onPressed: busy ? null : _voice,
+                                        icon: const Icon(Icons.graphic_eq),
+                                        label: const Text(
+                                          'Voice assistant',
+                                          maxLines: 2,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Chat history',
+                                      onPressed: widget.history,
+                                      icon: const Icon(Icons.history),
+                                    ),
+                                  ],
+                                ),
+                              if (!widget.compact)
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        _dictation.busy
+                                            ? _dictation.status
+                                            : 'Question language',
+                                        style: theme.textTheme.labelSmall,
+                                        maxLines: 2,
+                                      ),
+                                    ),
+                                    DropdownButton<String>(
+                                      value: _language,
+                                      underline: const SizedBox(),
+                                      items: const [
+                                        DropdownMenuItem(
+                                          value: 'ru-RU',
+                                          child: Text('RU'),
+                                        ),
+                                        DropdownMenuItem(
+                                          value: 'es-ES',
+                                          child: Text('ES'),
+                                        ),
+                                        DropdownMenuItem(
+                                          value: 'en-US',
+                                          child: Text('EN'),
+                                        ),
+                                      ],
+                                      onChanged: active || _dictation.busy
+                                          ? null
+                                          : (v) {
+                                              if (v != null)
+                                                setState(() {
+                                                  _language = v;
+                                                  _dictation.setLanguage(v);
+                                                });
+                                            },
+                                    ),
+                                  ],
                                 ),
                             ],
                           ),
-                          IconButton(
-                            tooltip: 'Close assistant',
-                            onPressed: widget.close,
-                            icon: const Icon(Icons.close),
-                          ),
-                        ],
-                      );
-                      if (constraints.maxWidth < (active ? 448 : 400)) {
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            const SizedBox(height: 8),
-                            title,
-                            actions,
-                          ],
-                        );
-                      }
-                      return Row(children: [Expanded(child: title), actions]);
-                    },
-                  ),
-                  if (!_expanded && error != null)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                      child: Text(
-                        error,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: colors.error),
-                      ),
-                    ),
-                  if (_expanded)
-                    Flexible(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (question.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Text(
-                                  question,
-                                  maxLines: 3,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.labelLarge,
-                                ),
-                              ),
-                            if (reply.isNotEmpty)
-                              SelectableText(
-                                reply,
-                                style: theme.textTheme.bodyMedium,
-                              ),
-                            if (error != null)
-                              Text(error,
-                                  style: TextStyle(color: colors.error)),
-                            if (busy)
-                              const Padding(
-                                padding: EdgeInsets.symmetric(vertical: 8),
-                                child: LinearProgressIndicator(),
-                              ),
-                            const SizedBox(height: 8),
-                            TextField(
-                              controller: _text,
-                              focusNode: _inputFocus,
-                              minLines: 1,
-                              maxLines: 3,
-                              textInputAction: TextInputAction.send,
-                              onSubmitted: (_) => _send(),
-                              decoration: InputDecoration(
-                                hintText: 'Ask about the text…',
-                                border: const OutlineInputBorder(),
-                                suffixIcon: IconButton(
-                                  tooltip: 'Send',
-                                  onPressed: busy ? null : _send,
-                                  icon: const Icon(Icons.arrow_upward),
-                                ),
-                              ),
-                            ),
-                            Row(
-                              children: [
-                                if (Platform.isAndroid)
-                                  IconButton(
-                                    tooltip: _dictation.canStop
-                                        ? 'Stop dictation'
-                                        : 'Dictate a question',
-                                    onPressed: busy || widget.session.busy
-                                        ? null
-                                        : () => _dictation.canStop
-                                            ? _dictation.stopDictation()
-                                            : _dictation.startDictation(),
-                                    icon: Icon(
-                                      _dictation.canStop
-                                          ? Icons.stop_circle
-                                          : Icons.mic_none,
-                                    ),
-                                  ),
-                                Expanded(
-                                  child: TextButton.icon(
-                                    onPressed: busy ? null : _voice,
-                                    icon: const Icon(Icons.graphic_eq),
-                                    label: const Text(
-                                      'Voice assistant',
-                                      maxLines: 2,
-                                    ),
-                                  ),
-                                ),
-                                IconButton(
-                                  tooltip: 'Chat history',
-                                  onPressed: widget.history,
-                                  icon: const Icon(Icons.history),
-                                ),
-                              ],
-                            ),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    _dictation.busy
-                                        ? _dictation.status
-                                        : 'Question language',
-                                    style: theme.textTheme.labelSmall,
-                                    maxLines: 2,
-                                  ),
-                                ),
-                                DropdownButton<String>(
-                                  value: _language,
-                                  underline: const SizedBox(),
-                                  items: const [
-                                    DropdownMenuItem(
-                                      value: 'ru-RU',
-                                      child: Text('RU'),
-                                    ),
-                                    DropdownMenuItem(
-                                      value: 'es-ES',
-                                      child: Text('ES'),
-                                    ),
-                                    DropdownMenuItem(
-                                      value: 'en-US',
-                                      child: Text('EN'),
-                                    ),
-                                  ],
-                                  onChanged: active || _dictation.busy
-                                      ? null
-                                      : (v) {
-                                          if (v != null)
-                                            setState(() {
-                                              _language = v;
-                                              _dictation.setLanguage(v);
-                                            });
-                                        },
-                                ),
-                              ],
-                            ),
-                          ],
                         ),
                       ),
-                    ),
-                ],
+                    if (_expanded)
+                      MouseRegion(
+                        cursor: SystemMouseCursors.resizeRow,
+                        child: GestureDetector(
+                          key: const ValueKey('assistant-resize-handle'),
+                          behavior: HitTestBehavior.opaque,
+                          onVerticalDragDown: (event) {
+                            final box = _panelKey.currentContext
+                                ?.findRenderObject() as RenderBox?;
+                            _resizeOrigin = event.globalPosition.dy;
+                            _resizeHeight = box?.size.height ?? height;
+                          },
+                          onVerticalDragUpdate: (event) {
+                            final delta =
+                                event.globalPosition.dy - _resizeOrigin;
+                            setState(() => _panelHeight =
+                                (_resizeHeight + delta)
+                                    .clamp(minHeight, maxHeight));
+                          },
+                          child: SizedBox(
+                            height: 24,
+                            width: double.infinity,
+                            child: Center(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: colors.outlineVariant,
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                                child: const SizedBox(width: 36, height: 4),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
-            ),
-          );
+            );
+          }
+
           return LayoutBuilder(builder: (context, bounds) {
             final media = MediaQuery.of(context);
             const size = 52.0;
             const inset = 12.0;
             final top = media.padding.top + inset;
-            final bottom =
-                media.padding.bottom + media.viewInsets.bottom + inset;
+            // Scaffold may already have resized the reading area for the IME.
+            final keyboard = (media.viewInsets.bottom -
+                    (media.size.height - bounds.maxHeight))
+                .clamp(0.0, double.infinity);
+            final bottom = media.padding.bottom + keyboard + inset;
             final travel = Offset(
               (bounds.maxWidth - size - inset * 2).clamp(0, double.infinity),
               (bounds.maxHeight - size - top - bottom)
@@ -586,7 +666,7 @@ class _FloatingBookAssistantState extends State<FloatingBookAssistant>
                       child: TapRegion(
                         onTapOutside: (event) => _outsideDown = event,
                         onTapUpOutside: _onOutsideUp,
-                        child: panel,
+                        child: panel(bounds.maxHeight - top - bottom),
                       ),
                     ),
                   ),
@@ -600,8 +680,10 @@ class _FloatingBookAssistantState extends State<FloatingBookAssistant>
                     onPointerCancel: (_) => _endBubbleHold(),
                     child: GestureDetector(
                       key: const ValueKey('assistant-bubble-drag'),
-                      onPanUpdate: (event) =>
-                          setState(() => _moveBubble(event.delta, travel)),
+                      onPanStart: (_) => _startBubbleDrag(),
+                      onPanUpdate: (event) => _updateBubbleDrag(event, travel),
+                      onPanEnd: (event) => _endBubbleHold(event.globalPosition),
+                      onPanCancel: _endBubbleHold,
                       onLongPressStart: _startBubbleHold,
                       onLongPressMoveUpdate: (event) =>
                           _moveHeldBubble(event, travel),

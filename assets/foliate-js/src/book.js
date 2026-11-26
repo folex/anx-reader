@@ -76,20 +76,9 @@ const getSelectionRange = (selection) => {
   return range.collapsed ? null : range;
 };
 
-const CONTEXT_WINDOW_CHARS = 120;
-const MAX_CONTEXT_CHARS = 600;
+const MAX_CONTEXT_CHARS = 1200;
 
-const _collapseWhitespace = (text) =>
-  typeof text === 'string'
-    ? text.replace(/\s+/g, ' ').trim()
-    : '';
-
-const _sliceWithWindow = (text, start, end) => {
-  if (!text) return '';
-  const safeStart = Math.max(0, Math.min(text.length, start));
-  const safeEnd = Math.max(safeStart, Math.min(text.length, end));
-  return text.slice(safeStart, safeEnd);
-};
+const _collapseWhitespace = (text) => text.replace(/\s+/g, ' ').trim();
 
 const rubyAnnotationSelector = 'rt, rp, .rl-gloss, [data-anx-ruby-gloss]';
 
@@ -106,57 +95,66 @@ const selectedBookText = (range, selection) => {
   return fragment.textContent;
 };
 
-const buildRangeContextText = (range, selectionText) => {
-  const startNode = range.startContainer;
-  const endNode = range.endContainer;
-  const contextFrom = node =>
-    node.nodeType === Node.TEXT_NODE && !isRubyAnnotation(node) ? node.data : '';
-  const startText = contextFrom(startNode);
-  const endText = contextFrom(endNode);
+const sentenceBlockSelector =
+  '.textLayer, p, li, dt, dd, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote, div';
 
-  let contextText = '';
+const sentenceBlock = node =>
+  (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)
+    ?.closest(sentenceBlockSelector);
 
-  if (startNode === endNode) {
-    const segment = _sliceWithWindow(
-      startText,
-      range.startOffset - CONTEXT_WINDOW_CHARS,
-      range.endOffset + CONTEXT_WINDOW_CHARS
-    );
-    contextText = _collapseWhitespace(segment);
-  } else {
-    const startSegment = _collapseWhitespace(
-      _sliceWithWindow(
-        startText,
-        range.startOffset - CONTEXT_WINDOW_CHARS,
-        range.startOffset + CONTEXT_WINDOW_CHARS
-      )
-    );
-    const endSegment = _collapseWhitespace(
-      _sliceWithWindow(
-        endText,
-        range.endOffset - CONTEXT_WINDOW_CHARS,
-        range.endOffset + CONTEXT_WINDOW_CHARS
-      )
-    );
-    const parts = [
-      startSegment,
-      selectionText,
-      endSegment
-    ].filter(Boolean);
-    contextText = parts.join(' ');
+const rangeBookText = range => {
+  const fragment = range.cloneContents();
+  fragment.querySelectorAll(`${rubyAnnotationSelector}, .anx-edit-ref-wrap`)
+    .forEach(node => node.remove());
+  fragment.querySelectorAll('br').forEach(node => node.replaceWith('\n'));
+  return fragment.textContent;
+};
+
+const buildRangeContextText = (range, selectionText = rangeBookText(range)) => {
+  const first = sentenceBlock(range.startContainer);
+  const last = sentenceBlock(range.endContainer);
+  if (!first || !last) return selectionText;
+
+  const doc = first.ownerDocument;
+  let segmenter;
+  if (typeof Intl.Segmenter === 'function') {
+    const lang = doc.documentElement.lang || doc.documentElement.getAttribute('xml:lang');
+    try {
+      segmenter = new Intl.Segmenter(lang || undefined, { granularity: 'sentence' });
+    } catch (_) {
+      segmenter = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+    }
   }
 
-  if (!contextText && selectionText) {
-    contextText = selectionText;
-  }
+  const capture = (block, hasStart, hasEnd) => {
+    const whole = doc.createRange();
+    whole.selectNodeContents(block);
+    const text = rangeBookText(whole);
+    if (!segmenter) return text.trim().slice(0, MAX_CONTEXT_CHARS);
 
-  contextText = _collapseWhitespace(contextText);
+    const offset = (node, index) => {
+      const prefix = whole.cloneRange();
+      prefix.setEnd(node, index);
+      return rangeBookText(prefix).length;
+    };
+    const start = hasStart ? offset(range.startContainer, range.startOffset) : 0;
+    const end = hasEnd ? offset(range.endContainer, range.endOffset) : text.length;
+    const matches = [...segmenter.segment(text)]
+      .filter(({ index, segment }) =>
+        index + segment.length > start && index < end);
+    if (!matches.length) return selectionText;
+    // Keep the selected span in view even inside an unusually long sentence.
+    const low = Math.max(matches[0].index, start - MAX_CONTEXT_CHARS / 2);
+    const final = matches.at(-1);
+    return text.slice(low, Math.min(final.index + final.segment.length, low + MAX_CONTEXT_CHARS));
+  };
 
-  if (contextText.length > MAX_CONTEXT_CHARS) {
-    return contextText.slice(0, MAX_CONTEXT_CHARS);
-  }
-
-  return contextText;
+  if (first === last) return _collapseWhitespace(capture(first, true, true));
+  // The selected passage itself carries any complete blocks in between.
+  return [...new Set([
+    _collapseWhitespace(capture(first, true, false)),
+    _collapseWhitespace(capture(last, false, true)),
+  ])].filter(Boolean).join('\n');
 };
 
 const handleSelection = (view, doc, index) => {

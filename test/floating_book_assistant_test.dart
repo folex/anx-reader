@@ -87,6 +87,23 @@ void main() {
         ),
       );
       expect(tester.takeException(), isNull);
+      final field = find.byType(TextField);
+      final handle = find.byKey(const ValueKey('assistant-resize-handle'));
+      final initialBottom = tester.getBottomLeft(handle).dy;
+      await tester.drag(handle, const Offset(0, 500));
+      await tester.pump();
+      expect(tester.getBottomLeft(handle).dy, greaterThan(initialBottom + 150));
+      expect(tester.getBottomLeft(handle).dy, closeTo(688, 1));
+      final singleLine = tester.getSize(field).height;
+      await tester.enterText(field, 'First line\nSecond line\nThird line');
+      await tester.pump();
+      expect(tester.widget<TextField>(field).textInputAction,
+          TextInputAction.newline);
+      expect(tester.getSize(field).height, greaterThan(singleLine));
+      expect(turn.question, isEmpty);
+      await tester.testTextInput.receiveAction(TextInputAction.newline);
+      await tester.pump();
+      expect(turn.question, isEmpty);
       await tester.tap(find.byTooltip('Collapse conversation'));
       await tester.pump();
       expect(find.byType(TextField), findsNothing);
@@ -169,6 +186,17 @@ void main() {
       await tester.pump();
       expect(target, findsNothing);
       expect(closes, 2);
+
+      final pan = await tester.startGesture(tester.getCenter(bubble));
+      await pan.moveBy(const Offset(0, -50));
+      await tester.pump();
+      expect(target, findsOneWidget);
+      await pan.moveTo(tester.getCenter(target));
+      await tester.pump();
+      await pan.up();
+      await tester.pump();
+      expect(target, findsNothing);
+      expect(closes, 3);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       session.dispose();

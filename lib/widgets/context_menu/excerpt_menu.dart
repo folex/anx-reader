@@ -10,6 +10,7 @@ import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/book_share/excerpt_share_service.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
+import 'package:anx_reader/widgets/context_menu/selection_ai_actions.dart';
 import 'package:anx_reader/widgets/icon_and_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,11 +20,13 @@ import 'package:url_launcher/url_launcher.dart';
 class ExcerptMenu extends StatefulWidget {
   final String annoCfi;
   final String annoContent;
+  final String? contextText;
   final int? id;
   final Function() onClose;
   final bool footnote;
   final BoxDecoration decoration;
   final Function() toggleTranslationMenu;
+  final ValueChanged<bool> onPromptEditorOpen;
   final void Function({bool? show}) toggleReaderNoteMenu;
   final Future<void> Function(int noteId) openReaderNoteMenu;
   final void Function(int noteId) onNoteCreated;
@@ -34,11 +37,13 @@ class ExcerptMenu extends StatefulWidget {
     super.key,
     required this.annoCfi,
     required this.annoContent,
+    this.contextText,
     this.id,
     required this.onClose,
     required this.footnote,
     required this.decoration,
     required this.toggleTranslationMenu,
+    required this.onPromptEditorOpen,
     required this.toggleReaderNoteMenu,
     required this.openReaderNoteMenu,
     required this.onNoteCreated,
@@ -296,6 +301,25 @@ class ExcerptMenuState extends State<ExcerptMenu> {
             icon: const Icon(Icons.translate),
             text: L10n.of(context).contextMenuTranslate,
           ),
+          if (EnvVar.enableAIFeature)
+            SelectionAiActions(
+              onEditorOpen: widget.onPromptEditorOpen,
+              onRun: (instruction) {
+                final reader = readingPageKey.currentState;
+                if (reader == null) return;
+                widget.onClose();
+                reader.showAiChat(
+                  content: selectionQuestion(
+                    instruction,
+                    widget.annoContent,
+                    widget.contextText,
+                  ),
+                  selectedText: widget.annoContent,
+                  sendImmediate: true,
+                  compact: true,
+                );
+              },
+            ),
           // narrate
           IconAndText(
             compact: true,

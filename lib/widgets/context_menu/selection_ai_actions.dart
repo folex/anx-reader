@@ -1,4 +1,5 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/providers/user_prompts.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/chatgpt/chatgpt_plan.dart';
@@ -98,29 +99,27 @@ class SelectionAiActions extends ConsumerWidget {
   }
 }
 
-class _PromptEditor extends StatefulWidget {
+class _PromptEditor extends ConsumerStatefulWidget {
   const _PromptEditor();
 
   @override
-  State<_PromptEditor> createState() => _PromptEditorState();
+  ConsumerState<_PromptEditor> createState() => _PromptEditorState();
 }
 
-class _PromptEditorState extends State<_PromptEditor> {
+class _PromptEditorState extends ConsumerState<_PromptEditor> {
   final _name = TextEditingController();
   final _prompt = TextEditingController();
-  late final Future<List<String>> _suggestions = _loadSuggestions();
+  late final Future<void> _accountReady = ChatGptPlan.instance.initialize();
 
-  Future<List<String>> _loadSuggestions() async {
+  List<String> _suggestions(List<AiChatHistoryEntry> history) {
     final plan = ChatGptPlan.instance;
-    await plan.initialize();
     final accountId = plan.active?.id;
     if (plan.enabled && accountId == null) return [];
     final prefix = 'chatgpt:$accountId:book:';
     final service = Prefs().selectedAiService;
-    final entries = (await AiHistoryStore.readHistory()).where((entry) =>
-        plan.enabled
-            ? entry.id.startsWith(prefix)
-            : entry.serviceId == service);
+    final entries = history.where((entry) => plan.enabled
+        ? entry.id.startsWith(prefix)
+        : entry.serviceId == service);
     final repeated = <String, (String, int)>{};
     for (final entry in entries) {
       for (final message in entry.messages.whereType<HumanChatMessage>()) {
@@ -148,64 +147,70 @@ class _PromptEditorState extends State<_PromptEditor> {
   }
 
   @override
-  Widget build(BuildContext context) => PointerInterceptor(
-        child: AlertDialog(
-          title: const Text('New prompt'),
-          scrollable: true,
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: _name,
-                decoration: const InputDecoration(labelText: 'Name'),
-                onChanged: (_) => setState(() {}),
-              ),
-              TextField(
-                controller: _prompt,
-                decoration: const InputDecoration(labelText: 'Instructions'),
-                keyboardType: TextInputType.multiline,
-                textInputAction: TextInputAction.newline,
-                minLines: 2,
-                maxLines: 5,
-                onChanged: (_) => setState(() {}),
-              ),
-              FutureBuilder<List<String>>(
-                future: _suggestions,
-                builder: (context, snapshot) {
-                  final suggestions = snapshot.data ?? [];
-                  if (suggestions.isEmpty) return const SizedBox.shrink();
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const SizedBox(height: 12),
-                      const Text('Repeated in your chats'),
-                      for (final suggestion in suggestions)
-                        TextButton(
-                          onPressed: () =>
-                              setState(() => _prompt.text = suggestion),
-                          child: Text(suggestion,
-                              maxLines: 2, overflow: TextOverflow.ellipsis),
-                        ),
-                    ],
-                  );
-                },
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
+  Widget build(BuildContext context) {
+    final history = ref.watch(aiHistoryProvider).asData?.value ?? [];
+    return PointerInterceptor(
+      child: AlertDialog(
+        title: const Text('New prompt'),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _name,
+              decoration: const InputDecoration(labelText: 'Name'),
+              onChanged: (_) => setState(() {}),
             ),
-            FilledButton(
-              onPressed:
-                  _name.text.trim().isEmpty || _prompt.text.trim().isEmpty
-                      ? null
-                      : () => Navigator.pop(
-                          context, (_name.text.trim(), _prompt.text.trim())),
-              child: const Text('Save'),
+            TextField(
+              controller: _prompt,
+              decoration: const InputDecoration(labelText: 'Instructions'),
+              keyboardType: TextInputType.multiline,
+              textInputAction: TextInputAction.newline,
+              minLines: 2,
+              maxLines: 5,
+              onChanged: (_) => setState(() {}),
+            ),
+            FutureBuilder<void>(
+              future: _accountReady,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done ||
+                    snapshot.hasError) {
+                  return const SizedBox.shrink();
+                }
+                final suggestions = _suggestions(history);
+                if (suggestions.isEmpty) return const SizedBox.shrink();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 12),
+                    const Text('Repeated in your chats'),
+                    for (final suggestion in suggestions)
+                      TextButton(
+                        onPressed: () =>
+                            setState(() => _prompt.text = suggestion),
+                        child: Text(suggestion,
+                            maxLines: 2, overflow: TextOverflow.ellipsis),
+                      ),
+                  ],
+                );
+              },
             ),
           ],
         ),
-      );
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: _name.text.trim().isEmpty || _prompt.text.trim().isEmpty
+                ? null
+                : () => Navigator.pop(
+                    context, (_name.text.trim(), _prompt.text.trim())),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
 }

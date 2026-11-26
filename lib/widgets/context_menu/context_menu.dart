@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/utils/env_var.dart';
+import 'package:anx_reader/widgets/context_menu/selection_ai_actions.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:anx_reader/widgets/context_menu/excerpt_menu.dart';
 import 'package:anx_reader/widgets/context_menu/reader_note_menu.dart';
@@ -294,6 +296,8 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
   late bool _reverse;
   late bool _showTranslationMenu;
   bool _showReaderNoteMenu = false;
+  bool _translationComposing = false;
+  bool _editingPrompt = false;
   bool _waitingForFirstMeasurement = true;
   late BoxConstraints _menuConstraints;
   late double _bottomInset;
@@ -426,15 +430,32 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     setState(() {
       _showTranslationMenu = !_showTranslationMenu;
     });
+    if (!_showTranslationMenu) _setTranslationComposing(false);
     _scheduleRecalculate();
+  }
+
+  void _updateSelectionLock() {
+    epubPlayerKey.currentState?.setSelectionClearLocked(
+      _showReaderNoteMenu || _translationComposing || _editingPrompt,
+    );
+  }
+
+  void _setTranslationComposing(bool active) {
+    _translationComposing = active;
+    _updateSelectionLock();
+  }
+
+  void _setEditingPrompt(bool active) {
+    _editingPrompt = active;
+    _updateSelectionLock();
   }
 
   void _toggleReaderNoteMenu({bool? show}) {
     final target = show ?? !_showReaderNoteMenu;
-    epubPlayerKey.currentState?.setSelectionClearLocked(target);
     setState(() {
       _showReaderNoteMenu = target;
     });
+    _updateSelectionLock();
     _scheduleRecalculate(
       delay: _showReaderNoteMenu
           ? const Duration(milliseconds: 300)
@@ -461,13 +482,13 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
   }
 
   void _handleReaderNoteVisibilityChange(bool visible) {
-    epubPlayerKey.currentState?.setSelectionClearLocked(visible);
     if (_showReaderNoteMenu == visible) {
       return;
     }
     setState(() {
       _showReaderNoteMenu = visible;
     });
+    _updateSelectionLock();
     _scheduleRecalculate(
       delay: visible ? const Duration(milliseconds: 300) : Duration.zero,
     );
@@ -510,11 +531,13 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                                 ExcerptMenu(
                                   annoCfi: widget.annoCfi,
                                   annoContent: widget.annoContent,
+                                  contextText: widget.contextText,
                                   id: widget.annoId,
                                   onClose: widget.onClose,
                                   footnote: widget.footnote,
                                   decoration: widget.decoration,
                                   toggleTranslationMenu: _toggleTranslationMenu,
+                                  onPromptEditorOpen: _setEditingPrompt,
                                   toggleReaderNoteMenu: _toggleReaderNoteMenu,
                                   openReaderNoteMenu: _openReaderNoteMenu,
                                   onNoteCreated: _handleNoteCreated,
@@ -547,11 +570,42 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                           AxisFlex(
                             axis: widget.axis,
                             children: [
-                              TranslationMenu(
-                                content: widget.annoContent,
-                                decoration: widget.decoration,
-                                axis: widget.axis,
-                                contextText: widget.contextText,
+                              Expanded(
+                                child: NotificationListener<
+                                    SizeChangedLayoutNotification>(
+                                  onNotification: (_) {
+                                    _scheduleRecalculate();
+                                    return false;
+                                  },
+                                  child: SizeChangedLayoutNotifier(
+                                    child: TranslationMenu(
+                                      content: widget.annoContent,
+                                      decoration: widget.decoration,
+                                      axis: widget.axis,
+                                      contextText: widget.contextText,
+                                      onCompose: _setTranslationComposing,
+                                      onAsk: EnvVar.enableAIFeature
+                                          ? (question, onReply) async {
+                                              final reader =
+                                                  readingPageKey.currentState;
+                                              if (reader == null) {
+                                                throw StateError(
+                                                    'The reader is closed.');
+                                              }
+                                              return reader.askFromTranslation(
+                                                question: selectionQuestion(
+                                                  question,
+                                                  widget.annoContent,
+                                                  widget.contextText,
+                                                ),
+                                                selection: widget.annoContent,
+                                                onReply: onReply,
+                                              );
+                                            }
+                                          : null,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ],
                           ),

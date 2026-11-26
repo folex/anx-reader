@@ -1,10 +1,8 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/service/translate/index.dart';
-import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:flutter/material.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
-import 'dart:async';
 
 class TranslationMenu extends StatefulWidget {
   const TranslationMenu({
@@ -13,55 +11,57 @@ class TranslationMenu extends StatefulWidget {
     required this.decoration,
     required this.axis,
     this.contextText,
+    this.onAsk,
+    this.onCompose,
   });
   final String content;
   final BoxDecoration decoration;
   final Axis axis;
   final String? contextText;
+  final Future<String> Function(String, ValueChanged<String>)? onAsk;
+  final ValueChanged<bool>? onCompose;
 
   @override
   State<TranslationMenu> createState() => _TranslationMenuState();
 }
 
 class _TranslationMenuState extends State<TranslationMenu> {
-  Widget? _translationWidget;
-  Timer? _debounceTimer;
-  bool _translationInitialized = false;
+  final _question = TextEditingController();
+  final _composerKey = GlobalKey();
+  bool _composing = false;
+  bool _busy = false;
+  String? _asked;
+  String? _answer;
+  String? _error;
 
-  @override
-  void initState() {
-    super.initState();
-    _initializeTranslation();
-  }
-
-  void _initializeTranslation() {
-    // Use addPostFrameCallback to ensure the UI is rendered first
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _translationInitialized) return;
-
-      // Debounce: Delay the translation call to ensure context has stopped updating
-      _debounceTimer?.cancel();
-      _debounceTimer = Timer(const Duration(milliseconds: 300), () {
-        if (!mounted || _translationInitialized) return;
-
-        setState(() {
-          final effectiveContextText =
-              (widget.contextText?.trim().isEmpty ?? true)
-                  ? null
-                  : widget.contextText;
-          _translationWidget = translateText(
-            widget.content,
-            contextText: effectiveContextText,
-          );
-          _translationInitialized = true;
-        });
-      });
+  Future<void> _send() async {
+    final question = _question.text.trim();
+    if (question.isEmpty || _busy) return;
+    setState(() {
+      _busy = true;
+      _asked = question;
+      _answer = null;
+      _error = null;
     });
+    _question.clear();
+    FocusScope.of(context).unfocus();
+    try {
+      final reply = await widget.onAsk!(question, (text) {
+        if (mounted) setState(() => _answer = text);
+      });
+      if (mounted) setState(() => _answer = reply);
+    } catch (error) {
+      if (!mounted) return;
+      if (_question.text.isEmpty) _question.text = question;
+      setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
   void dispose() {
-    _debounceTimer?.cancel();
+    _question.dispose();
     super.dispose();
   }
 
@@ -82,25 +82,21 @@ class _TranslationMenuState extends State<TranslationMenu> {
             PointerInterceptor(
               child: MenuItemButton(
                 onPressed: () {
-                  if (isFrom) {
-                    Prefs().translateFrom = lang;
-                  } else {
-                    Prefs().translateTo = lang;
-                  }
+                  setState(() {
+                    if (isFrom) {
+                      Prefs().translateFrom = lang;
+                    } else {
+                      Prefs().translateTo = lang;
+                    }
+                  });
                 },
                 child: Text(lang.getNative(context)),
               ),
             ),
         ],
         builder: (context, controller, child) {
-          return GestureDetector(
-            onTap: () {
-              if (controller.isOpen) {
-                controller.close();
-              } else {
-                controller.open();
-              }
-            },
+          return TextButton(
+            onPressed: controller.isOpen ? controller.close : controller.open,
             child: Text(
               isFrom
                   ? Prefs().translateFrom.getNative(context)
@@ -114,58 +110,97 @@ class _TranslationMenuState extends State<TranslationMenu> {
 
   @override
   Widget build(BuildContext context) {
-    // print('Building TranslationMenu');
-    return Expanded(
-      child: AnimatedSize(
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeOut,
-        child: Container(
-          height: widget.axis == Axis.vertical ? double.infinity : 150,
-          width: widget.axis == Axis.vertical ? 100 : double.infinity,
-          decoration: widget.decoration,
-          padding: const EdgeInsets.all(8),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+    final prefs = Prefs();
+    final service = prefs.translateService;
+    final vertical = widget.axis == Axis.vertical;
+    return Container(
+      width: vertical ? 220 : double.infinity,
+      constraints: BoxConstraints(
+        maxHeight: service.isWebView || _composing ? 440 : 260,
+      ),
+      decoration: widget.decoration,
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(
-                  widget.content,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Show translation widget if initialized, otherwise show loading placeholder
-                    _translationWidget ??
-                        const SizedBox(
-                          height: 20,
-                          child: Center(child: Text('...')),
-                        ),
-                    const Divider(),
-                    AxisFlex(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      axis: widget.axis,
-                      children: [
-                        _langPicker(true),
-                        Transform.rotate(
-                            angle: widget.axis == Axis.horizontal ? 0 : 1.57,
-                            child: Icon(Icons.arrow_forward_ios, size: 16)),
-                        _langPicker(false),
-                        if (widget.axis == Axis.horizontal) const Spacer(),
-                      ],
-                    ),
-                  ],
-                ),
+                _langPicker(true),
+                const Icon(Icons.arrow_forward, size: 16),
+                _langPicker(false),
               ],
             ),
-          ),
+            KeyedSubtree(
+              key: ValueKey((
+                service,
+                prefs.translateFrom,
+                prefs.translateTo,
+                widget.content,
+                widget.contextText,
+              )),
+              child: translateText(
+                widget.content,
+                service: service,
+                contextText: widget.contextText,
+              ),
+            ),
+            if (_asked != null) ...[
+              const Divider(),
+              Text(_asked!, style: Theme.of(context).textTheme.labelLarge),
+              if (_answer case final answer?) Text(answer),
+              if (_busy) const LinearProgressIndicator(),
+              if (_error case final error?)
+                Text(error,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error)),
+            ],
+            if (widget.onAsk != null)
+              if (_composing)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: TextField(
+                    key: _composerKey,
+                    controller: _question,
+                    autofocus: true,
+                    minLines: 1,
+                    maxLines: 4,
+                    keyboardType: TextInputType.multiline,
+                    textInputAction: TextInputAction.newline,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'Ask about this…',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        tooltip: 'Send',
+                        onPressed: _busy ? null : _send,
+                        icon: const Icon(Icons.arrow_upward, size: 18),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact),
+                  icon: const Icon(Icons.auto_awesome_outlined, size: 16),
+                  label: const Text('Ask AI'),
+                  onPressed: () {
+                    widget.onCompose?.call(true);
+                    setState(() => _composing = true);
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      final fieldContext = _composerKey.currentContext;
+                      if (fieldContext != null) {
+                        Scrollable.ensureVisible(fieldContext,
+                            alignment: 1,
+                            duration: const Duration(milliseconds: 150));
+                      }
+                    });
+                  },
+                ),
+          ],
         ),
       ),
     );

@@ -95,6 +95,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   final Object _assistantRequestOwner = Object();
   int _assistantRevision = 0;
   String? _assistantDraft;
+  bool _assistantCompact = false;
   String? _lastAssistantScope;
   String? _voicePlaybackScope, _voicePlaybackContext;
 
@@ -826,16 +827,36 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     ];
   }
 
+  Future<String> askFromTranslation({
+    required String question,
+    required String selection,
+    required void Function(String) onReply,
+  }) {
+    if (_assistantTurn.busy) {
+      throw StateError('Wait for the previous response.');
+    }
+    _aiSelectedText = selection;
+    _selectionCfi = ref.read(currentReadingProvider).cfi;
+    _assistant.pause();
+    return _assistantTurn.send(question, onReply: onReply);
+  }
+
   Future<void> showAiChat({
     String? content,
     String? selectedText,
     bool sendImmediate = false,
+    bool compact = false,
   }) async {
+    if (sendImmediate && _assistantTurn.busy) {
+      AnxToast.show('Wait for the previous response.');
+      return;
+    }
     _aiSelectedText = selectedText;
     _selectionCfi = ref.read(currentReadingProvider).cfi;
     _assistantDraft = sendImmediate ? null : content;
     setState(() {
       _floatingChatVisible = true;
+      _assistantCompact = compact;
       _assistantRevision++;
     });
     showOrHideAppBarAndBottomBar(false);
@@ -1266,6 +1287,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                           showAiChatHistory();
                         },
                         draft: _assistantDraft,
+                        compact: _assistantCompact,
                         revision: _assistantRevision,
                       ),
                     ),

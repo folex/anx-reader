@@ -76,73 +76,85 @@ const getSelectionRange = (selection) => {
   return range.collapsed ? null : range;
 };
 
-const CONTEXT_WINDOW_CHARS = 120;
-const MAX_CONTEXT_CHARS = 600;
+const MAX_CONTEXT_CHARS = 1200;
 
-const _collapseWhitespace = (text) =>
-  typeof text === 'string'
-    ? text.replace(/\s+/g, ' ').trim()
-    : '';
+const _collapseWhitespace = (text) => text.replace(/\s+/g, ' ').trim();
 
-const _sliceWithWindow = (text, start, end) => {
-  if (!text) return '';
-  const safeStart = Math.max(0, Math.min(text.length, start));
-  const safeEnd = Math.max(safeStart, Math.min(text.length, end));
-  return text.slice(safeStart, safeEnd);
+const rubyAnnotationSelector = 'rt, rp, .rl-gloss, [data-anx-ruby-gloss]';
+
+const isRubyAnnotation = node =>
+  (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)
+    ?.closest(rubyAnnotationSelector);
+
+const selectedBookText = (range, selection) => {
+  if (isRubyAnnotation(range.commonAncestorContainer)) return '';
+  const fragment = range.cloneContents();
+  const annotations = fragment.querySelectorAll(rubyAnnotationSelector);
+  if (!annotations.length) return selection.toString() || range.toString();
+  annotations.forEach(node => node.remove());
+  return fragment.textContent;
 };
 
-const buildRangeContextText = (range) => {
-  if (!range) return '';
+const sentenceBlockSelector =
+  '.textLayer, p, li, dt, dd, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote, div';
 
-  const selectionText = range.toString().trim();
-  const startNode = range.startContainer;
-  const endNode = range.endContainer;
-  const startText = startNode?.textContent ?? '';
-  const endText = endNode?.textContent ?? '';
+const sentenceBlock = node =>
+  (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)
+    ?.closest(sentenceBlockSelector);
 
-  let contextText = '';
+const rangeBookText = range => {
+  const fragment = range.cloneContents();
+  fragment.querySelectorAll(`${rubyAnnotationSelector}, .anx-edit-ref-wrap`)
+    .forEach(node => node.remove());
+  fragment.querySelectorAll('br').forEach(node => node.replaceWith('\n'));
+  return fragment.textContent;
+};
 
-  if (startNode === endNode) {
-    const segment = _sliceWithWindow(
-      startText,
-      range.startOffset - CONTEXT_WINDOW_CHARS,
-      range.endOffset + CONTEXT_WINDOW_CHARS
-    );
-    contextText = _collapseWhitespace(segment);
-  } else {
-    const startSegment = _collapseWhitespace(
-      _sliceWithWindow(
-        startText,
-        range.startOffset - CONTEXT_WINDOW_CHARS,
-        range.startOffset + CONTEXT_WINDOW_CHARS
-      )
-    );
-    const endSegment = _collapseWhitespace(
-      _sliceWithWindow(
-        endText,
-        range.endOffset - CONTEXT_WINDOW_CHARS,
-        range.endOffset + CONTEXT_WINDOW_CHARS
-      )
-    );
-    const parts = [
-      startSegment,
-      selectionText,
-      endSegment
-    ].filter(Boolean);
-    contextText = parts.join(' ');
+const buildRangeContextText = (range, selectionText = rangeBookText(range)) => {
+  const first = sentenceBlock(range.startContainer);
+  const last = sentenceBlock(range.endContainer);
+  if (!first || !last) return selectionText;
+
+  const doc = first.ownerDocument;
+  let segmenter;
+  if (typeof Intl.Segmenter === 'function') {
+    const lang = doc.documentElement.lang || doc.documentElement.getAttribute('xml:lang');
+    try {
+      segmenter = new Intl.Segmenter(lang || undefined, { granularity: 'sentence' });
+    } catch (_) {
+      segmenter = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+    }
   }
 
-  if (!contextText && selectionText) {
-    contextText = selectionText;
-  }
+  const capture = (block, hasStart, hasEnd) => {
+    const whole = doc.createRange();
+    whole.selectNodeContents(block);
+    const text = rangeBookText(whole);
+    if (!segmenter) return text.trim().slice(0, MAX_CONTEXT_CHARS);
 
-  contextText = _collapseWhitespace(contextText);
+    const offset = (node, index) => {
+      const prefix = whole.cloneRange();
+      prefix.setEnd(node, index);
+      return rangeBookText(prefix).length;
+    };
+    const start = hasStart ? offset(range.startContainer, range.startOffset) : 0;
+    const end = hasEnd ? offset(range.endContainer, range.endOffset) : text.length;
+    const matches = [...segmenter.segment(text)]
+      .filter(({ index, segment }) =>
+        index + segment.length > start && index < end);
+    if (!matches.length) return selectionText;
+    // Keep the selected span in view even inside an unusually long sentence.
+    const low = Math.max(matches[0].index, start - MAX_CONTEXT_CHARS / 2);
+    const final = matches.at(-1);
+    return text.slice(low, Math.min(final.index + final.segment.length, low + MAX_CONTEXT_CHARS));
+  };
 
-  if (contextText.length > MAX_CONTEXT_CHARS) {
-    return contextText.slice(0, MAX_CONTEXT_CHARS);
-  }
-
-  return contextText;
+  if (first === last) return _collapseWhitespace(capture(first, true, true));
+  // The selected passage itself carries any complete blocks in between.
+  return [...new Set([
+    _collapseWhitespace(capture(first, true, false)),
+    _collapseWhitespace(capture(last, false, true)),
+  ])].filter(Boolean).join('\n');
 };
 
 const handleSelection = (view, doc, index) => {
@@ -150,20 +162,14 @@ const handleSelection = (view, doc, index) => {
   const range = getSelectionRange(selection);
 
   if (!range) return;
+  const text = selectedBookText(range, selection);
+  if (!text.trim()) return;
 
   const position = getPosition(range);
   const cfi = view.getCFI(index, range);
   const lang = 'en-US'
 
-  let text = selection.toString();
-  if (!text) {
-    const newSelection = range.startContainer.ownerDocument.getSelection();
-    newSelection.removeAllRanges();
-    newSelection.addRange(range);
-    text = newSelection.toString();
-  }
-
-  const contextText = buildRangeContextText(range);
+  const contextText = buildRangeContextText(range, text.trim());
 
   onSelectionEnd({
     index,
@@ -177,8 +183,13 @@ const handleSelection = (view, doc, index) => {
 };
 
 const setSelectionHandler = (view, doc, index) => {
+  const selectionStyle = doc.createElement('style');
+  selectionStyle.textContent =
+    `${rubyAnnotationSelector} { -webkit-user-select: none !important; user-select: none !important; }`;
+  doc.head?.append(selectionStyle);
+
   let hasActiveSelection = false;
-  let lastPointerUpRange = null;
+  let lastReportedRange = null;
   doc.__anxSelectionClearedAt = 0;
   doc.__anxSuppressClick = false;
 
@@ -194,7 +205,7 @@ const setSelectionHandler = (view, doc, index) => {
 
     if (!hasActiveSelection) return;
     hasActiveSelection = false;
-    lastPointerUpRange = null;
+    lastReportedRange = null;
     doc.__anxSelectionClearedAt = Date.now();
     doc.__anxSuppressClick = true;
     callFlutter('onSelectionCleared');
@@ -209,15 +220,15 @@ const setSelectionHandler = (view, doc, index) => {
     && a.endOffset === b.endOffset
   );
 
-  const shouldSkipPointerUp = () => {
+  const isRepeatedSelection = () => {
     const selectionRange = getSelectionRange(doc.getSelection());
     if (!selectionRange) return false;
 
-    if (lastPointerUpRange && rangesEqual(lastPointerUpRange, selectionRange)) {
+    if (lastReportedRange && rangesEqual(lastReportedRange, selectionRange)) {
       return true;
     }
 
-    lastPointerUpRange = selectionRange.cloneRange();
+    lastReportedRange = selectionRange.cloneRange();
     return false;
   };
 
@@ -228,7 +239,7 @@ const setSelectionHandler = (view, doc, index) => {
     || navigator.platform.includes('iPad')
   ) {
     doc.addEventListener('pointerup', () => {
-      if (shouldSkipPointerUp()) return;
+      if (isRepeatedSelection()) return;
       handleSelection(view, doc, index);
     });
   }
@@ -253,7 +264,7 @@ const setSelectionHandler = (view, doc, index) => {
       // for mouse pointerup, handle selection directly
       doc.addEventListener('pointerup', (e) => {
         if (e.pointerType === 'touch') return;
-        if (shouldSkipPointerUp()) return;
+        if (isRepeatedSelection()) return;
         handleSelection(view, doc, index);
       });
 
@@ -284,7 +295,7 @@ const setSelectionHandler = (view, doc, index) => {
 
     } else {
       doc.addEventListener('pointerup', () => {
-        if (shouldSkipPointerUp()) return;
+        if (isRepeatedSelection()) return;
         handleSelection(view, doc, index);
       });
     }
@@ -308,37 +319,22 @@ const setSelectionHandler = (view, doc, index) => {
       }, 600);
     });
   } else { // Android
-    let hasNativeSelectionStarted = false;
-
-    doc.addEventListener('pointerdown', () => {
-      hasNativeSelectionStarted = false;
-    });
-
-    // When the native selection handles appear, the browser loses control of the pointer
-    // This event signals that the user has started dragging handles
-    doc.addEventListener('pointercancel', () => {
-      hasNativeSelectionStarted = true;
-    });
-
-    doc.addEventListener('contextmenu', e => {
-      // Allow mouse context menu (if any)
-      if (e.pointerType === 'mouse') {
+    // WebView can select a word without sending a second contextmenu event
+    // or a pointerup. Selection changes also cover native handle adjustments.
+    let selectionTimer;
+    const scheduleSelection = () => {
+      clearTimeout(selectionTimer);
+      if (!getSelectionRange(doc.getSelection())) return;
+      selectionTimer = setTimeout(() => {
+        if (!getSelectionRange(doc.getSelection()) || isRepeatedSelection()) return;
         handleSelection(view, doc, index);
-        return;
-      }
+      }, 300);
+    };
 
-      // If we haven't lost pointer control yet (no pointercancel),
-      // this is the "early" long-press event during drag start.
-      // We block it to prevent the custom menu from interfering with the drag.
-      if (!hasNativeSelectionStarted) {
-        e.preventDefault();
-        return;
-      }
-
-      // If we have entered native selection mode (pointercancel happened),
-      // this contextmenu event is likely triggered by the system or user interaction
-      // after the selection phase (e.g. on release). We handle it.
-      handleSelection(view, doc, index);
+    doc.addEventListener('selectionchange', scheduleSelection);
+    doc.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      scheduleSelection();
     });
   }
   // doc.addEventListener('selectionchange', () => handleSelection(view, doc, index));

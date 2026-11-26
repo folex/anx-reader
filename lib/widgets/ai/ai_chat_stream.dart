@@ -780,8 +780,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               ),
               maxLines: 5,
               minLines: 1,
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => _sendMessage(),
+              keyboardType: TextInputType.multiline,
+              textInputAction: TextInputAction.newline,
             ),
             SizedBox(height: 4),
             Row(
